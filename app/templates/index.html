@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101c2d">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>ET MaintPro</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <div id="login-view" class="login-view hidden">
+    <form id="login-form" class="login-card">
+      <div class="brand-mark">ET</div>
+      <p class="eyebrow">INDUSTRIAL MAINTENANCE</p>
+      <h1>ET MaintPro</h1>
+      <p class="muted">Sign in with your plant account to continue.</p>
+      <label>Username<input name="username" autocomplete="username" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="button primary wide" type="submit">Sign in</button>
+      <p id="login-error" class="form-error" aria-live="polite"></p>
+      <p class="login-footnote">Accounts are provisioned by your administrator.</p>
+    </form>
+  </div>
+
+  <div id="app-shell" class="shell hidden">
+    <aside class="sidebar">
+      <a class="brand" href="/" aria-label="ET MaintPro home">
+        <span class="brand-mark">ET</span>
+        <span><strong>MaintPro</strong><small>PLANT OPERATIONS</small></span>
+      </a>
+      <div class="plant-label">MAINTENANCE</div>
+      <nav id="main-nav" aria-label="Main navigation">
+        <button class="nav-item active" data-page="dashboard"><span>▦</span>Dashboard</button>
+        <button class="nav-item" data-page="breakdowns"><span>⚠</span>Breakdowns</button>
+        <button class="nav-item" data-page="machines"><span>▤</span>Machine Master</button>
+        <button class="nav-item" data-page="history"><span>◷</span>Machine History</button>
+        <button class="nav-item" data-page="reports"><span>▥</span>Reports</button>
+        <button class="nav-item" data-page="spares"><span>▣</span>Spare Parts</button>
+        <button class="nav-item" data-page="notifications"><span>♧</span>Notifications</button>
+        <button class="nav-item" data-page="users"><span>♙</span>User Management</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="connection"><span class="connection-dot"></span><span>Connected to plant database</span></div>
+        <div class="sidebar-foot">ET MaintPro <span>Phase 1</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="mobile-brand"><span class="brand-mark">ET</span><strong>MaintPro</strong></div>
+        <div class="breadcrumb"><span>Maintenance</span><b>/</b><strong id="page-title">Dashboard</strong></div>
+        <div class="top-actions">
+          <label class="global-search"><span>⌕</span><input id="global-search" placeholder="Search machines or tickets" aria-label="Search"></label>
+          <div class="user-menu"><span class="avatar" id="user-avatar">U</span><span><strong id="user-name">User</strong><small id="user-role">Role</small></span><button id="logout-button" class="icon-button" title="Sign out" aria-label="Sign out">↗</button></div>
+        </div>
+      </header>
+
+      <div id="connection-error" class="connection-error hidden" role="alert"></div>
+      <div id="toast" class="toast hidden" role="status"></div>
+
+      <section id="page-dashboard" class="page active">
+        <div class="page-heading">
+          <div><p class="eyebrow">PLANT OVERVIEW</p><h1>Maintenance dashboard</h1><p class="muted">Live breakdown and restoration summary from the central register.</p></div>
+          <div class="heading-actions"><select id="plant-filter" aria-label="Filter by plant"><option value="">All plants</option></select><button class="button primary" id="quick-report">＋ Report breakdown</button></div>
+        </div>
+        <div class="kpi-grid" id="kpi-grid"></div>
+        <div class="dashboard-grid">
+          <article class="panel chart-panel"><div class="panel-heading"><div><h2>Highest unplanned downtime</h2><p>Closed/restored tickets · minutes</p></div><span class="chart-icon">↗</span></div><div id="machine-chart" class="bar-list"></div></article>
+          <article class="panel chart-panel"><div class="panel-heading"><div><h2>Reported phenomena</h2><p>Unplanned breakdown count</p></div><span class="chart-icon">◉</span></div><div id="phenomenon-chart" class="bar-list"></div></article>
+        </div>
+        <article class="panel phase-note"><div class="phase-badge">PHASE 1</div><div><h2>More maintenance modules are planned</h2><p>Preventive and predictive maintenance plans, operating-hour capture for MTBF, and backups are not active yet. Dashboard cards show only implemented data; missing measures are labelled rather than estimated.</p></div></article>
+      </section>
+
+      <section id="page-breakdowns" class="page">
+        <div class="page-heading"><div><p class="eyebrow">WORK MANAGEMENT</p><h1>Breakdown register</h1><p class="muted">Reported, attended and closed maintenance jobs.</p></div><button class="button primary" id="new-breakdown">＋ Report breakdown</button></div>
+        <div class="toolbar"><select id="status-filter"><option value="">All statuses</option><option value="open">Open</option><option value="acknowledged">Acknowledged</option><option value="in_progress">In progress</option><option value="restored">Restored</option><option value="closed">Closed</option></select><input id="breakdown-search" placeholder="Search ticket, machine or phenomenon"><span class="result-count" id="breakdown-count"></span></div>
+        <div class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Ticket / Reported</th><th>Machine</th><th>Observed problem</th><th>Priority</th><th>Assigned</th><th>Status</th><th>Actions</th></tr></thead><tbody id="breakdown-table"></tbody></table></div></div>
+      </section>
+
+      <section id="page-machines" class="page">
+        <div class="page-heading"><div><p class="eyebrow">ASSET REGISTER</p><h1>Machine master</h1><p class="muted">Manage machine identity and print secure QR labels.</p></div><button class="button primary admin-only" id="new-machine">＋ Add machine</button></div>
+        <div class="toolbar"><input id="machine-search" placeholder="Search machine number or name"><span class="result-count" id="machine-count"></span></div>
+        <div class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Machine</th><th>Plant / department</th><th>Manufacturer / model</th><th>Criticality</th><th>Status</th><th>QR / actions</th></tr></thead><tbody id="machine-table"></tbody></table></div></div>
+      </section>
+
+      <section id="page-history" class="page">
+        <div class="page-heading"><div><p class="eyebrow">OFFICIAL MACHINE RECORD</p><h1>Machine history</h1><p class="muted">Unplanned breakdowns only. Small breakdowns remain in the register but are excluded here.</p></div></div>
+        <div class="toolbar"><select id="history-machine"><option value="">Choose a machine</option></select><input id="history-start" type="date" aria-label="Start date"><input id="history-end" type="date" aria-label="End date"><button class="button secondary" id="load-history">View history</button></div>
+        <div id="history-content"></div>
+      </section>
+
+      <section id="page-reports" class="page">
+        <div class="page-heading"><div><p class="eyebrow">ANALYTICS</p><h1>Breakdown reports</h1><p class="muted">Official reports include only closed or restored Unplanned Breakdown tickets.</p></div><a class="button secondary" href="/api/reports/downtime.csv">⇩ Export CSV</a></div>
+        <div class="toolbar"><select id="report-plant"><option value="">All plants</option></select><input id="report-start" type="date" aria-label="Start date"><input id="report-end" type="date" aria-label="End date"><button class="button secondary" id="run-report">Apply filters</button></div>
+        <div class="kpi-grid compact" id="report-totals"></div>
+        <div class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Ticket</th><th>Plant / machine</th><th>Reported</th><th>Restored</th><th>Downtime</th><th>Phenomenon / reason</th><th>Classification</th></tr></thead><tbody id="report-table"></tbody></table></div></div>
+        <p class="report-note">MTTR is calculated as total qualifying restoration minutes divided by qualifying unplanned events for the current month. MTBF is unavailable until approved machine operating-hour data is recorded. No calendar-hours proxy is used.</p>
+      </section>
+
+      <section id="page-spares" class="page">
+        <div class="page-heading"><div><p class="eyebrow">INVENTORY</p><h1>Spare parts</h1><p class="muted">Available stock and auditable ticket consumption.</p></div><button class="button primary admin-only" id="new-spare">＋ Add spare part</button></div>
+        <div class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Part number</th><th>Description</th><th>Unit</th><th>Stock</th><th>Minimum</th><th>Inventory status</th></tr></thead><tbody id="spare-table"></tbody></table></div></div>
+      </section>
+
+      <section id="page-notifications" class="page">
+        <div class="page-heading"><div><p class="eyebrow">ALERT DELIVERY LOG</p><h1>Notifications</h1><p class="muted">In-app alerts are persisted. Email status reflects SMTP delivery, failure or missing configuration.</p></div></div>
+        <div class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Ticket</th><th>Channel</th><th>Status</th><th>Attempted</th><th>Details</th><th></th></tr></thead><tbody id="notification-table"></tbody></table></div></div>
+      </section>
+
+      <section id="page-users" class="page">
+        <div class="page-heading"><div><p class="eyebrow">ACCESS CONTROL</p><h1>User management</h1><p class="muted">Permissions are checked by the server on every protected operation.</p></div><button class="button primary admin-only" id="new-user">＋ Add user</button></div>
+        <div class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Plant</th></tr></thead><tbody id="user-table"></tbody></table></div></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="breakdown-dialog">
+    <form id="breakdown-form" class="dialog-form">
+      <div class="dialog-heading"><div><p class="eyebrow">BREAKDOWN REPORT</p><h2>Report a machine problem</h2></div><button type="button" class="icon-button close-dialog" aria-label="Close">×</button></div>
+      <label>Machine <select name="machine_qr_token" id="report-machine" required><option value="">Select machine</option></select></label>
+      <label>Physical phenomenon <select name="phenomenon_id" id="report-phenomenon" required><option value="">Select observed symptom</option></select></label>
+      <div class="form-row"><label>Priority<select name="priority" required><option value="medium">Medium</option><option value="low">Low</option><option value="high">High</option><option value="critical">Critical</option></select></label><div class="field-note">The observed symptom is not a confirmed root cause.</div></div>
+      <label>Problem description<textarea name="description" rows="4" minlength="2" maxlength="4000" required placeholder="What did you observe?"></textarea></label>
+      <div id="duplicate-confirm-row" class="hidden"><label class="check-label"><input type="checkbox" name="confirm_duplicate"> Manager/administrator confirms a separate breakdown ticket.</label></div>
+      <div class="dialog-actions"><button type="button" class="button secondary close-dialog">Cancel</button><button type="submit" class="button primary">Submit breakdown</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="machine-dialog">
+    <form id="machine-form" class="dialog-form">
+      <div class="dialog-heading"><div><p class="eyebrow">ASSET REGISTER</p><h2>Add machine</h2></div><button type="button" class="icon-button close-dialog" aria-label="Close">×</button></div>
+      <div class="form-row"><label>Machine number<input name="machine_number" required pattern="[A-Za-z0-9._-]+" placeholder="ET-161"></label><label>Machine name<input name="name" required></label></div>
+      <div class="form-row"><label>Plant<select name="plant_id" id="machine-plant" required></select></label><label>Department<select name="department_id" id="machine-department"><option value="">Not specified</option></select></label></div>
+      <div class="form-row"><label>Manufacturer<input name="manufacturer"></label><label>Model<input name="model"></label></div>
+      <div class="form-row"><label>Serial number<input name="serial_number"></label><label>Criticality<select name="criticality"><option>medium</option><option>low</option><option>high</option><option>critical</option></select></label></div>
+      <div class="dialog-actions"><button type="button" class="button secondary close-dialog">Cancel</button><button class="button primary" type="submit">Save machine</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="closure-dialog">
+    <form id="closure-form" class="dialog-form">
+      <div class="dialog-heading"><div><p class="eyebrow">RESTORE MACHINE</p><h2>Complete maintenance record</h2><p id="closure-ticket" class="muted"></p></div><button type="button" class="icon-button close-dialog" aria-label="Close">×</button></div>
+      <input type="hidden" name="ticket_id">
+      <div class="form-row"><label>Classification<select name="classification" required><option value="unplanned">Unplanned Breakdown</option><option value="small">Small Breakdown</option></select></label><label>Maintenance discipline<select name="discipline" required><option value="mechanical">Mechanical</option><option value="electrical">Electrical</option><option value="hydraulic">Hydraulic</option><option value="pneumatic">Pneumatic</option><option value="CNC">CNC</option><option value="utility">Utility</option><option value="other">Other</option></select></label></div>
+      <label>Confirmed failure reason<input name="confirmed_reason" required></label>
+      <label>Root cause / failure mechanism<textarea name="root_cause" rows="2" required></textarea></label>
+      <label>Corrective action taken<textarea name="corrective_action" rows="2" required></textarea></label>
+      <label>Preventive / follow-up action<textarea name="preventive_action" rows="2"></textarea></label>
+      <label>Machine handover time<input name="handover_at" type="datetime-local" required></label>
+      <label>Spare parts consumed<select name="spares" id="closure-spares" multiple size="4"></select><small>Choose parts, then enter quantity for each selected item below.</small></label>
+      <div id="spare-quantities"></div>
+      <label>Closure remarks<textarea name="remarks" rows="2"></textarea></label>
+      <div class="dialog-actions"><button type="button" class="button secondary close-dialog">Cancel</button><button class="button primary" type="submit">Record handover</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="user-dialog">
+    <form id="user-form" class="dialog-form">
+      <div class="dialog-heading"><div><p class="eyebrow">ACCESS CONTROL</p><h2>Create user</h2></div><button type="button" class="icon-button close-dialog" aria-label="Close">×</button></div>
+      <div class="form-row"><label>Display name<input name="display_name" required></label><label>Username<input name="username" required minlength="3"></label></div>
+      <label>Initial password<input name="password" type="password" required minlength="12" autocomplete="new-password"><small>At least 12 characters. Share credentials securely and ask the user to change it.</small></label>
+      <div class="form-row"><label>Role<select name="role"><option value="operator">Operator</option><option value="technician">Maintenance Technician</option><option value="manager">Maintenance Manager</option><option value="administrator">Administrator</option></select></label><label>Email (optional)<input name="email" type="email"></label></div>
+      <div class="form-row"><label>Plant<select name="plant_id" id="user-plant"><option value="">All plants</option></select></label><label>Department<select name="department_id" id="user-department"><option value="">All departments</option></select></label></div>
+      <div class="dialog-actions"><button type="button" class="button secondary close-dialog">Cancel</button><button class="button primary" type="submit">Create user</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="spare-dialog">
+    <form id="spare-form" class="dialog-form">
+      <div class="dialog-heading"><div><p class="eyebrow">INVENTORY</p><h2>Add spare part</h2></div><button type="button" class="icon-button close-dialog" aria-label="Close">×</button></div>
+      <div class="form-row"><label>Part number<input name="part_number" required></label><label>Part name<input name="name" required></label></div>
+      <div class="form-row"><label>Unit<input name="unit" value="each" required></label><label>Opening stock<input name="opening_stock" type="number" min="0" value="0" required></label></div>
+      <label>Minimum stock<input name="minimum_stock" type="number" min="0" value="0" required></label>
+      <div class="dialog-actions"><button type="button" class="button secondary close-dialog">Cancel</button><button class="button primary" type="submit">Save part</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
