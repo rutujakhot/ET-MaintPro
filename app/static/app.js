@@ -8,6 +8,7 @@ const pageNames = {
 };
 const state = { user: null, plants: [], departments: [], machines: [], phenomena: [], spares: [], ticketToken: null };
 let toastTimer;
+let pendingSubmissionKey = null;
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -42,6 +43,40 @@ function displayError(error) {
     return;
   }
   notify(detail || error?.message || 'Something went wrong. Please try again.', true);
+}
+
+function newIdempotencyKey() {
+  const browserCrypto = window.crypto;
+  if (typeof browserCrypto?.randomUUID === 'function') return browserCrypto.randomUUID();
+  if (typeof browserCrypto?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    browserCrypto.getRandomValues(bytes);
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+}
+
+function getSubmissionKey() {
+  const keyName = 'et-maintpro-current-submission-key';
+  try {
+    const storedKey = sessionStorage.getItem(keyName);
+    if (storedKey) return storedKey;
+    pendingSubmissionKey = pendingSubmissionKey || newIdempotencyKey();
+    sessionStorage.setItem(keyName, pendingSubmissionKey);
+    return pendingSubmissionKey;
+  } catch {
+    pendingSubmissionKey = pendingSubmissionKey || newIdempotencyKey();
+    return pendingSubmissionKey;
+  }
+}
+
+function clearSubmissionKey() {
+  pendingSubmissionKey = null;
+  try {
+    sessionStorage.removeItem('et-maintpro-current-submission-key');
+  } catch {
+    // Keep the in-memory key cleared when browser storage is unavailable.
+  }
 }
 
 async function api(url, options = {}) {
@@ -301,17 +336,21 @@ function localDateTimeValue() {
   return date.toISOString().slice(0, 16);
 }
 
-function openBreakdownDialog() {
+async function openBreakdownDialog() {
   $('#breakdown-form').reset();
   $('#duplicate-confirm-row').classList.add('hidden');
   const token = state.ticketToken || tokenFromPath();
   if (token) {
-    api(`/api/machines/by-qr/${encodeURIComponent(token)}`).then((machine) => {
+    try {
+      const machine = await api(`/api/machines/by-qr/${encodeURIComponent(token)}`);
       const option = new Option(`${machine.machine_number} · ${machine.name}`, machine.qr_token, true, true);
       const select = $('#report-machine');
       if (![...select.options].some((item) => item.value === machine.qr_token)) select.add(option);
       select.value = machine.qr_token;
-    }).catch(displayError);
+    } catch (error) {
+      displayError(error);
+      return;
+    }
   }
   openDialog('breakdown-dialog');
 }
@@ -478,10 +517,8 @@ $('#breakdown-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const values = Object.fromEntries(new FormData(form).entries());
-  const keyName = 'et-maintpro-current-submission-key';
-  const key = sessionStorage.getItem(keyName) || crypto.randomUUID();
-  sessionStorage.setItem(keyName, key);
   try {
+    const key = getSubmissionKey();
     const result = await api('/api/breakdowns', {
       method: 'POST',
       headers: { 'Idempotency-Key': key },
@@ -493,7 +530,7 @@ $('#breakdown-form').addEventListener('submit', async (event) => {
         confirm_duplicate: form.elements.confirm_duplicate?.checked || false
       }
     });
-    sessionStorage.removeItem(keyName);
+    clearSubmissionKey();
     $('#breakdown-dialog').close();
     form.reset();
     notify(`Breakdown submitted: ${result.ticket_number}. Notifications were recorded in the delivery log.`);
