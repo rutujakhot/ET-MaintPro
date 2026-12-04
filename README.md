@@ -8,6 +8,7 @@ Self-hostable computerised maintenance management system. The first delivery imp
 - PostgreSQL-ready SQLAlchemy schema and Alembic migrations; SQLite is the local development default.
 - Server-side password verification (scrypt), opaque revocable sessions, HttpOnly session cookie, CSRF token checks, login roles, and API authorization.
 - Plant, department, machine and user records; seeded plant codes ET-1, ET-2 and TVM.
+- Administrator-only machine-list import aligned with the supplied register columns (SR. No., machine name, year of commissioning, machine number, make, location and ranking). Revisioned workbooks import the latest machine-list tab per plant; a matching `.xlsx` template is available.
 - Unique machine QR identifier, QR SVG download, machine-specific reporting URL and server-side machine validation.
 - Breakdown reporting with server-generated UTC event time, ticket number, priority, editable phenomenon catalogue, duplicate-submit idempotency key, open-ticket warning and role-gated duplicate confirmation.
 - Breakdown workflow: Open → Acknowledged → In Progress → Restored → Closed; separate attendance events, assignee, handover and final closure timestamps.
@@ -21,8 +22,8 @@ Self-hostable computerised maintenance management system. The first delivery imp
 
 This repository was empty when implementation began. This delivery covers the core of Phase 1 and initial history/downtime reporting only; it is not the complete CMMS in the brief.
 
-- No supplied reference workbook was present (only the text brief was attached). The six named Excel files could not be inspected, so report/import layouts are not claimed to match them.
-- Machine master editing/imports, bulk printable QR labels, shift capture, photo/video/document uploads, plant/department administration screens, permission editor, audit-log viewer, user deactivation/password reset and richer assignment UI remain to be built.
+- Other report and planning reference workbooks were not supplied, so their layouts are not claimed to match.
+- Machine master editing, bulk printable QR labels, shift capture, photo/video/document uploads, plant/department administration screens, permission editor, audit-log viewer, user deactivation/password reset and richer assignment UI remain to be built.
 - Notification channels currently include persisted in-app entries and optional SMTP email. SMS and push providers are not configured or implemented. A notification recipient is an active, opted-in manager, technician or administrator in the matching plant/department.
 - Phase 2 is partial: downtime and machine history are present; operating-hour capture, valid MTBF, monthly/quarterly/yearly exports, PDF/XLSX, advanced charts and configurable reporting rules remain.
 - Phase 3 PM, Phase 4 predictive maintenance, offline synchronization, attachment storage, full backup/restore tooling, rate limiting, and extensive acceptance/performance testing remain incomplete.

@@ -7,7 +7,7 @@
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>ET MaintPro</title>
   <link rel="stylesheet" href="/static/app.css?v=0.1.1">
-  <script defer src="/static/app.js?v=0.1.1"></script>
+  <script defer src="/static/app.js?v=0.1.2"></script>
 </head>
 <body>
   <div id="login-view" class="login-view hidden">
@@ -81,8 +81,8 @@
 
       <section id="page-machines" class="page">
         <div class="page-heading"><div><p class="eyebrow">ASSET REGISTER</p><h1>Machine master</h1><p class="muted">Manage machine identity and print secure QR labels.</p></div><button class="button primary admin-only" id="new-machine">＋ Add machine</button></div>
-        <div class="toolbar"><input id="machine-search" placeholder="Search machine number or name"><span class="result-count" id="machine-count"></span></div>
-        <div class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Machine</th><th>Plant / department</th><th>Manufacturer / model</th><th>Criticality</th><th>Status</th><th>QR / actions</th></tr></thead><tbody id="machine-table"></tbody></table></div></div>
+        <div class="toolbar"><input id="machine-search" placeholder="Search machine number or name"><button class="button secondary admin-only" id="upload-machines" type="button">Upload Excel</button><a class="button secondary admin-only" href="/api/machines/import-template.xlsx">Download template</a><input id="machine-import-file" class="hidden" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="Choose machine Excel workbook"><span class="result-count" id="machine-count"></span></div>
+        <div class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>SR. No.</th><th>Machine name / number</th><th>Year of comm.</th><th>Make / model</th><th>Location</th><th>Ranking / criticality</th><th>Plant / department</th><th>Status</th><th>QR / actions</th></tr></thead><tbody id="machine-table"></tbody></table></div></div>
       </section>
 
       <section id="page-history" class="page">
@@ -131,10 +131,12 @@
   <dialog id="machine-dialog">
     <form id="machine-form" class="dialog-form">
       <div class="dialog-heading"><div><p class="eyebrow">ASSET REGISTER</p><h2>Add machine</h2></div><button type="button" class="icon-button close-dialog" aria-label="Close">×</button></div>
-      <div class="form-row"><label>Machine number<input name="machine_number" required pattern="[A-Za-z0-9._-]+" placeholder="ET-161"></label><label>Machine name<input name="name" required></label></div>
+      <div class="form-row"><label>SR. No.<input name="sr_no" type="number" min="1"></label><label>Machine name<input name="name" required></label></div>
+      <div class="form-row"><label>Year of commissioning<input name="year_of_commissioning" maxlength="32" placeholder="2023 or 2023-04-07"><small>Enter the year or commissioning date as listed in the machine register.</small></label><label>Machine number<input name="machine_number" required pattern="[A-Za-z0-9._ -]+" placeholder="ET 161"></label></div>
       <div class="form-row"><label>Plant<select name="plant_id" id="machine-plant" required></select></label><label>Department<select name="department_id" id="machine-department"><option value="">Not specified</option></select></label></div>
-      <div class="form-row"><label>Manufacturer<input name="manufacturer"></label><label>Model<input name="model"></label></div>
-      <div class="form-row"><label>Serial number<input name="serial_number"></label><label>Criticality<select name="criticality"><option>medium</option><option>low</option><option>high</option><option>critical</option></select></label></div>
+      <div class="form-row"><label>Make<input name="manufacturer" maxlength="160"></label><label>Location<input name="location" maxlength="160"></label></div>
+      <div class="form-row"><label>Ranking<select name="ranking"><option value="">Not specified</option><option value="A">A</option><option value="B">B</option><option value="C">C</option></select></label><label>Criticality<select name="criticality"><option>medium</option><option>low</option><option>high</option><option>critical</option></select></label></div>
+      <div class="form-row"><label>Model<input name="model" maxlength="160"></label><label>Serial number<input name="serial_number" maxlength="160"></label></div>
       <div class="dialog-actions"><button type="button" class="button secondary close-dialog">Cancel</button><button class="button primary" type="submit">Save machine</button></div>
     </form>
   </dialog>

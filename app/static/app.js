@@ -249,12 +249,16 @@ async function loadMachines() {
   state.machines = rows;
   $('#machine-count').textContent = `${rows.length} machine${rows.length === 1 ? '' : 's'}`;
   $('#machine-table').innerHTML = rows.length ? rows.map((machine) =>
-    `<tr><td><span class="cell-primary">${esc(machine.machine_number)}</span><span class="cell-secondary">${esc(machine.name)}</span></td>
+    `<tr><td>${esc(machine.sr_no || '—')}</td>
+      <td><span class="cell-primary">${esc(machine.name)}</span><span class="cell-secondary">${esc(machine.machine_number)}</span></td>
+      <td>${esc(machine.year_of_commissioning || '—')}</td>
+      <td>${esc(machine.make || machine.manufacturer || '—')}<span class="cell-secondary">${esc(machine.model || '')}</span></td>
+      <td>${esc(machine.location || '—')}</td>
+      <td>${esc(machine.ranking || '—')}<span class="cell-secondary">Criticality: ${esc(machine.criticality)}</span></td>
       <td>${esc(machine.plant)}<span class="cell-secondary">${esc(machine.department || 'No department')}</span></td>
-      <td>${esc(machine.manufacturer || '—')}<span class="cell-secondary">${esc(machine.model || '')}</span></td>
-      <td>${statusBadge(machine.criticality)}</td><td>${esc(machine.status)}</td>
+      <td>${esc(machine.status)}</td>
       <td><div class="row-actions"><button class="row-action" data-action="qr" data-id="${machine.id}">Download QR</button><button class="row-action" data-action="history-machine" data-id="${machine.id}">History</button>${state.user.role === 'administrator' ? `<button class="row-action" data-action="deactivate-machine" data-id="${machine.id}">Deactivate</button>` : ''}</div></td></tr>`
-  ).join('') : emptyRow(6, 'No active machines registered.');
+  ).join('') : emptyRow(9, 'No active machines registered.');
   fillSelect($('#report-machine'), rows, 'Select machine', 'machine_number', 'qr_token');
   fillSelect($('#history-machine'), rows, 'Choose a machine', 'machine_number');
 }
@@ -491,6 +495,7 @@ $('#load-history').addEventListener('click', () => loadHistory().catch(displayEr
 $('#quick-report').addEventListener('click', openBreakdownDialog);
 $('#new-breakdown').addEventListener('click', openBreakdownDialog);
 $('#new-machine').addEventListener('click', () => openDialog('machine-dialog'));
+$('#upload-machines').addEventListener('click', () => $('#machine-import-file').click());
 $('#new-user').addEventListener('click', () => openDialog('user-dialog'));
 $('#new-spare').addEventListener('click', () => openDialog('spare-dialog'));
 $('#breakdown-table').addEventListener('click', onTableAction);
@@ -549,11 +554,15 @@ $('#machine-form').addEventListener('submit', async (event) => {
       method: 'POST',
       body: {
         ...data,
+        sr_no: data.sr_no ? Number(data.sr_no) : null,
         plant_id: Number(data.plant_id),
         department_id: data.department_id ? Number(data.department_id) : null,
+        year_of_commissioning: data.year_of_commissioning || null,
         manufacturer: data.manufacturer || null,
         model: data.model || null,
-        serial_number: data.serial_number || null
+        serial_number: data.serial_number || null,
+        location: data.location || null,
+        ranking: data.ranking || null
       }
     });
     form.closest('dialog').close();
@@ -561,6 +570,26 @@ $('#machine-form').addEventListener('submit', async (event) => {
     notify('Machine added. Its unique QR code is ready to download.');
     await Promise.all([loadMachines(), loadLookups()]);
   } catch (error) { displayError(error); }
+});
+
+$('#machine-import-file').addEventListener('change', async (event) => {
+  const input = event.currentTarget;
+  const file = input.files[0];
+  if (!file) return;
+  const uploadButton = $('#upload-machines');
+  const formData = new FormData();
+  formData.append('file', file);
+  uploadButton.disabled = true;
+  try {
+    const result = await api('/api/machines/import', { method: 'POST', body: formData });
+    notify(`${result.created} machine${result.created === 1 ? '' : 's'} imported successfully.`);
+    await Promise.all([loadMachines(), loadLookups()]);
+  } catch (error) {
+    displayError(error);
+  } finally {
+    input.value = '';
+    uploadButton.disabled = false;
+  }
 });
 
 $('#closure-form').addEventListener('submit', async (event) => {

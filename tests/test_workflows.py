@@ -1,7 +1,9 @@
+from io import BytesIO
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import Workbook, load_workbook
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -271,3 +273,170 @@ def test_mutations_require_csrf_and_dashboard_reports_empty_data(client):
     assert dashboard.status_code == 200
     assert dashboard.json()["machine_count"] == 1
     assert dashboard.json()["mtbf"] is None
+
+
+def build_machine_workbook(rows):
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.append(
+        [
+            "Machine Number",
+            "Machine Name",
+            "Plant Code",
+            "Department",
+            "Manufacturer",
+            "Model",
+            "Serial Number",
+            "Criticality",
+        ]
+    )
+    for row in rows:
+        worksheet.append(row)
+    output = BytesIO()
+    workbook.save(output)
+    workbook.close()
+    return output.getvalue()
+
+
+def build_register_workbook():
+    workbook = Workbook()
+    old_sheet = workbook.active
+    old_sheet.title = "ET 1 APR 26"
+    latest_sheet = workbook.create_sheet("ET 1 NOV 26")
+    et2_sheet = workbook.create_sheet("MACHINE LIST ET 02")
+    for sheet, revision, machine_number, shop in (
+        (old_sheet, 25, "ET 20", "TEST"),
+        (latest_sheet, 26, "ET 22", "TEST"),
+        (et2_sheet, 19, "ET 24", "DGS SHOP (ET 02)"),
+    ):
+        sheet.append(["", "", "", "", "", "", "Rev. No.", revision])
+        sheet.append(["", "", "", "", "", "", "Rev. Date", datetime(2026, 11, 1)])
+        sheet.append(["", "", "", "", "", "", "SHOP", shop])
+        sheet.append(
+            [
+                "SR. NO.",
+                "MACHINE NAME",
+                "YEAR OF COMM.",
+                "MACHINE NO.",
+                "MAKE",
+                "LOCATION",
+                "RANKING",
+            ]
+        )
+        sheet.append([1, "Vertical milling machine", 2008, machine_number, "Acme", "ALU. MACHINE SHOP", "B"])
+        sheet.append(["UTILITY MACHINE", None, None, None, None, None, None])
+        sheet.append(["PREPARED BY: Test", None, None, None, None, None, None])
+    output = BytesIO()
+    workbook.save(output)
+    workbook.close()
+    return output.getvalue()
+
+
+def test_machine_excel_import_is_validated_atomic_and_admin_only(client):
+    admin_csrf = login(client, "admin", "test-password-admin-1")
+    workbook_data = build_machine_workbook(
+        [
+            ["new-01", "New machine", "TEST", "Production", "Acme", "X1", "SN-1", "high"],
+            ["new-02", "Second machine", "Test Plant", "", "", "", "", ""],
+        ]
+    )
+    response = client.post(
+        "/api/machines/import",
+        files={"file": ("machines.xlsx", workbook_data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=admin_csrf,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"created": 2}
+
+    with client.test_db_session() as db:
+        first = db.query(Machine).filter_by(machine_number="NEW-01").one()
+        second = db.query(Machine).filter_by(machine_number="NEW-02").one()
+        assert first.department_id is not None
+        assert first.criticality == "high"
+        assert second.department_id is None
+        assert second.criticality == "medium"
+
+    invalid_workbook = build_machine_workbook(
+        [
+            ["uncommitted", "Valid row", "TEST", "", "", "", "", ""],
+            ["ET-161", "Duplicate machine", "TEST", "", "", "", "", ""],
+        ]
+    )
+    rejected = client.post(
+        "/api/machines/import",
+        files={"file": ("machines.xlsx", invalid_workbook, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=admin_csrf,
+    )
+    assert rejected.status_code == 422
+    assert "ET-161 is already registered" in rejected.json()["detail"]
+    with client.test_db_session() as db:
+        assert db.query(Machine).filter_by(machine_number="UNCOMMITTED").count() == 0
+
+    template = client.get("/api/machines/import-template.xlsx", headers=admin_csrf)
+    assert template.status_code == 200
+    template_workbook = load_workbook(BytesIO(template.content), read_only=True)
+    assert list(next(template_workbook.active.iter_rows(values_only=True))) == [
+        "SR. NO.",
+        "MACHINE NAME",
+        "YEAR OF COMM.",
+        "MACHINE NO.",
+        "MAKE",
+        "LOCATION",
+        "RANKING",
+        "PLANT CODE",
+    ]
+    template_workbook.close()
+
+    operator_csrf = login(client, "operator", "test-password-operator-1")
+    denied = client.post(
+        "/api/machines/import",
+        files={"file": ("machines.xlsx", workbook_data)},
+        headers=operator_csrf,
+    )
+    assert denied.status_code == 403
+
+
+def test_native_machine_register_import_uses_latest_plant_revision_and_add_machine_schema(client):
+    with client.test_db_session() as db:
+        db.add(Plant(code="ET-2", name="ET 2"))
+        db.commit()
+    admin_csrf = login(client, "admin", "test-password-admin-1")
+    upload = client.post(
+        "/api/machines/import",
+        files={"file": ("machine-register.xlsx", build_register_workbook())},
+        headers=admin_csrf,
+    )
+    assert upload.status_code == 200, upload.text
+    assert upload.json() == {"created": 2}
+
+    with client.test_db_session() as db:
+        machine = db.query(Machine).filter_by(machine_number="ET 22").one()
+        assert machine.sr_no == 1
+        assert machine.year_of_commissioning == "2008"
+        assert machine.manufacturer == "Acme"
+        assert machine.location == "ALU. MACHINE SHOP"
+        assert machine.ranking == "B"
+        et2_machine = db.query(Machine).filter_by(machine_number="ET 24").one()
+        assert et2_machine.plant_id == db.query(Plant).filter_by(code="ET-2").one().id
+
+    plant_id = client.get("/api/plants", headers=admin_csrf).json()[0]["id"]
+    created = client.post(
+        "/api/machines",
+        json={
+            "sr_no": 2,
+            "name": "Manual machine",
+            "year_of_commissioning": "2023-04-07",
+            "machine_number": "ET 23",
+            "plant_id": plant_id,
+            "manufacturer": "Acme",
+            "location": "PDC SHOP",
+            "ranking": "A",
+            "criticality": "high",
+        },
+        headers=admin_csrf,
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["machine_number"] == "ET 23"
+    assert created.json()["year_of_commissioning"] == "2023-04-07"
+    assert created.json()["location"] == "PDC SHOP"
+    assert created.json()["ranking"] == "A"

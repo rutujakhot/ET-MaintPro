@@ -1,18 +1,23 @@
 import csv
 import io
+import re
 import secrets
 import smtplib
 from contextlib import asynccontextmanager
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from email.message import EmailMessage
 from typing import Annotated
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import qrcode
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from openpyxl import Workbook, load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import BaseModel, Field
 from qrcode.image.svg import SvgPathImage
 from sqlalchemy import func, or_, select, update
@@ -96,6 +101,22 @@ STATUS_TRANSITIONS = {
     "restored": {"closed"},
     "closed": set(),
 }
+MACHINE_IMPORT_MAX_BYTES = 5 * 1024 * 1024
+MACHINE_IMPORT_MAX_ROWS = 1000
+MACHINE_IMPORT_HEADERS = {
+    "sr_no": {"sr_no"},
+    "machine_number": {"machine_number", "machine_no"},
+    "name": {"name", "machine_name"},
+    "year_of_commissioning": {"year_of_comm", "year_of_commissioning", "year"},
+    "plant_code": {"plant", "plant_code"},
+    "department": {"department"},
+    "manufacturer": {"manufacturer", "make"},
+    "model": {"model"},
+    "serial_number": {"serial_number", "serial_no"},
+    "location": {"location"},
+    "ranking": {"ranking"},
+    "criticality": {"criticality"},
+}
 
 
 class LoginBody(BaseModel):
@@ -104,13 +125,17 @@ class LoginBody(BaseModel):
 
 
 class MachineBody(BaseModel):
-    machine_number: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    machine_number: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._ -]+$")
     name: str = Field(min_length=1, max_length=160)
+    sr_no: int | None = Field(default=None, ge=1)
+    year_of_commissioning: str | None = Field(default=None, max_length=32)
     plant_id: int
     department_id: int | None = None
     manufacturer: str | None = Field(default=None, max_length=160)
     model: str | None = Field(default=None, max_length=160)
     serial_number: str | None = Field(default=None, max_length=160)
+    location: str | None = Field(default=None, max_length=160)
+    ranking: str | None = Field(default=None, pattern=r"^[ABC]$")
     criticality: str = "medium"
 
 
@@ -209,18 +234,320 @@ def machine_dict(machine: Machine, db: Session) -> dict:
         "id": machine.id,
         "machine_number": machine.machine_number,
         "name": machine.name,
+        "sr_no": machine.sr_no,
+        "year_of_commissioning": machine.year_of_commissioning,
         "plant_id": machine.plant_id,
         "plant": plant.code if plant else "Unknown",
         "department_id": machine.department_id,
         "department": department.name if department else "",
+        "make": machine.manufacturer,
         "manufacturer": machine.manufacturer,
         "model": machine.model,
         "serial_number": machine.serial_number,
+        "location": machine.location,
+        "ranking": machine.ranking,
         "criticality": machine.criticality,
         "status": machine.status,
         "qr_token": machine.qr_token,
         "is_active": machine.is_active,
     }
+
+
+def machine_import_header(value: object) -> str:
+    normalized = re.sub(r"[^a-z0-9]+", "_", str(value or "").strip().casefold()).strip("_")
+    for field, aliases in MACHINE_IMPORT_HEADERS.items():
+        if normalized in aliases:
+            return field
+    return ""
+
+
+def machine_import_cell(value: object) -> str:
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip() if value is not None else ""
+
+
+def import_machine_rows(contents: bytes, db: Session, actor_id: str) -> int:
+    try:
+        workbook = load_workbook(io.BytesIO(contents), read_only=True, data_only=True, keep_links=False)
+    except (BadZipFile, InvalidFileException, ParseError, OSError, ValueError) as exc:
+        raise HTTPException(422, "The uploaded file is not a valid .xlsx workbook.") from exc
+
+    try:
+        if not workbook.worksheets:
+            raise HTTPException(422, "The workbook does not contain a worksheet.")
+        plants = db.scalars(select(Plant).where(Plant.is_active.is_(True))).all()
+        plants_by_code = {plant.code.casefold(): plant for plant in plants}
+        plants_by_name: dict[str, list[Plant]] = {}
+        for plant in plants:
+            plants_by_name.setdefault(plant.name.casefold(), []).append(plant)
+        departments = db.scalars(select(Department).where(Department.is_active.is_(True))).all()
+        departments_by_plant = {(department.plant_id, department.name.casefold()): department for department in departments}
+
+        def find_plant(value: str) -> Plant | None:
+            value = value.strip()
+            plant = plants_by_code.get(value.casefold())
+            if plant is not None:
+                return plant
+            matches = plants_by_name.get(value.casefold(), [])
+            if len(matches) == 1:
+                return matches[0]
+            normalized = re.sub(r"[^a-z0-9]", "", value.casefold())
+            matches = [
+                candidate
+                for candidate in plants
+                if re.sub(r"[^a-z0-9]", "", candidate.code.casefold()) == normalized
+                or re.sub(r"[^a-z0-9]", "", candidate.name.casefold()) == normalized
+            ]
+            if len(matches) == 1:
+                return matches[0]
+            shop_code = re.search(r"\bet\s*0*(\d+)\b", value, re.IGNORECASE)
+            if shop_code:
+                code = f"et-{int(shop_code.group(1))}"
+                return plants_by_code.get(code)
+            return None
+
+        def sheet_metadata(sheet) -> tuple[str, int]:
+            shop = ""
+            revision_number = -1
+            for values in sheet.iter_rows(min_row=1, max_row=min(sheet.max_row, 12), values_only=True):
+                for index, value in enumerate(values):
+                    label = re.sub(r"[^a-z0-9]+", "_", str(value or "").strip().casefold()).strip("_")
+                    next_value = machine_import_cell(values[index + 1]) if index + 1 < len(values) else ""
+                    if label == "shop":
+                        shop = next_value
+                    elif label in {"rev_no", "revision_no"}:
+                        try:
+                            revision_number = int(float(next_value))
+                        except ValueError:
+                            revision_number = -1
+            return shop, revision_number
+
+        def find_header(sheet) -> tuple[int, dict[str, int], list[str]] | None:
+            for row_number, values in enumerate(
+                sheet.iter_rows(min_row=1, max_row=min(sheet.max_row, 15), values_only=True),
+                start=1,
+            ):
+                columns: dict[str, int] = {}
+                unknown_headers: list[str] = []
+                for index, value in enumerate(values):
+                    if value is None or not str(value).strip():
+                        continue
+                    field = machine_import_header(value)
+                    if not field:
+                        unknown_headers.append(str(value).strip())
+                    elif field in columns:
+                        raise HTTPException(422, f"The workbook has duplicate columns for {field.replace('_', ' ')}.")
+                    else:
+                        columns[field] = index
+                if {"machine_number", "name"}.issubset(columns):
+                    return row_number, columns, unknown_headers
+            return None
+
+        explicit_sheets = []
+        native_sheets = []
+        for sheet in workbook.worksheets:
+            header = find_header(sheet)
+            if header is None:
+                continue
+            header_row, columns, unknown_headers = header
+            if unknown_headers:
+                raise HTTPException(422, f"Unsupported column(s): {', '.join(unknown_headers[:10])}.")
+            if "plant_code" in columns:
+                missing_headers = {"machine_number", "name", "plant_code"} - columns.keys()
+                if missing_headers:
+                    labels = ", ".join(sorted(field.replace("_", " ") for field in missing_headers))
+                    raise HTTPException(422, f"Required column(s) missing: {labels}.")
+                explicit_sheets.append((sheet, header_row, columns, None))
+                continue
+            required_native_headers = {
+                "machine_number",
+                "name",
+                "year_of_commissioning",
+                "manufacturer",
+                "location",
+            }
+            if not required_native_headers.issubset(columns):
+                continue
+            shop, revision_number = sheet_metadata(sheet)
+            plant = find_plant(shop) if shop else find_plant(sheet.title)
+            if plant is None:
+                continue
+            native_sheets.append((sheet, header_row, columns, plant, revision_number))
+
+        if native_sheets:
+            latest_sheets = []
+            by_plant: dict[int, list[tuple]] = {}
+            for item in native_sheets:
+                by_plant.setdefault(item[3].id, []).append(item)
+            for candidates in by_plant.values():
+                latest_revision = max(item[4] for item in candidates)
+                latest = [item for item in candidates if item[4] == latest_revision]
+                if len(latest) > 1:
+                    names = ", ".join(item[0].title for item in latest)
+                    raise HTTPException(422, f"Multiple latest machine-list worksheets found for this plant: {names}.")
+                latest_sheets.extend(latest)
+            sources = [(sheet, header_row, columns, plant, True) for sheet, header_row, columns, plant, _ in latest_sheets]
+        else:
+            sources = [(sheet, header_row, columns, None, False) for sheet, header_row, columns, _ in explicit_sheets]
+        if not sources:
+            raise HTTPException(422, "No supported machine-list worksheet was found in the workbook.")
+
+        machines: list[Machine] = []
+        errors: list[str] = []
+        imported_numbers: set[str] = set()
+        processed_rows = 0
+        for sheet, header_row, columns, sheet_plant, is_native in sources:
+            if sheet.max_row > MACHINE_IMPORT_MAX_ROWS + header_row:
+                raise HTTPException(422, f"Worksheet '{sheet.title}' exceeds the {MACHINE_IMPORT_MAX_ROWS}-row limit.")
+            if max(columns.values(), default=0) >= 64:
+                raise HTTPException(422, f"Worksheet '{sheet.title}' contains too many columns.")
+            for row_number, values in enumerate(
+                sheet.iter_rows(min_row=header_row + 1, values_only=True),
+                start=header_row + 1,
+            ):
+                if not any(value is not None and str(value).strip() for value in values):
+                    continue
+                processed_rows += 1
+                if processed_rows > MACHINE_IMPORT_MAX_ROWS:
+                    errors.append(f"Workbook exceeds the {MACHINE_IMPORT_MAX_ROWS}-row limit.")
+                    break
+
+                def value_for(field: str) -> str:
+                    index = columns.get(field)
+                    return machine_import_cell(values[index]) if index is not None and index < len(values) else ""
+
+                machine_number = re.sub(r"\s+", " ", value_for("machine_number")).strip().upper()
+                name = value_for("name")
+                plant_value = value_for("plant_code")
+                year_of_commissioning = value_for("year_of_commissioning") or None
+                department_value = value_for("department")
+                manufacturer = value_for("manufacturer") or None
+                model = value_for("model") or None
+                serial_number = value_for("serial_number") or None
+                location = value_for("location") or None
+                ranking = value_for("ranking").upper() or None
+                criticality = value_for("criticality").casefold() or "medium"
+                row_errors: list[str] = []
+
+                if is_native and not machine_number and not name:
+                    continue
+                if is_native and not machine_number and not value_for("sr_no") and not any(
+                    (year_of_commissioning, manufacturer, location, ranking)
+                ):
+                    continue
+
+                if not machine_number:
+                    row_errors.append("machine number is required")
+                elif len(machine_number) > 64 or not re.fullmatch(r"[A-Z0-9._ -]+", machine_number):
+                    row_errors.append("machine number must be at most 64 characters and use letters, numbers, spaces, '.', '_' or '-'")
+                elif machine_number in imported_numbers:
+                    row_errors.append(f"machine number {machine_number} is repeated in the workbook")
+
+                if not name:
+                    row_errors.append("machine name is required")
+                elif len(name) > 160:
+                    row_errors.append("machine name must be at most 160 characters")
+
+                plant = find_plant(plant_value) if plant_value else sheet_plant
+                if plant is None:
+                    row_errors.append(f"plant '{plant_value}' was not found or is inactive")
+
+                department_id = None
+                if department_value and plant is not None:
+                    department = departments_by_plant.get((plant.id, department_value.casefold()))
+                    if department is None:
+                        row_errors.append(f"department '{department_value}' was not found for plant {plant.code}")
+                    else:
+                        department_id = department.id
+
+                sr_no = None
+                sr_no_value = value_for("sr_no")
+                if sr_no_value:
+                    try:
+                        sr_no = int(float(sr_no_value))
+                        if float(sr_no_value) != sr_no or sr_no < 1:
+                            raise ValueError
+                    except ValueError:
+                        row_errors.append("SR. NO. must be a positive whole number")
+
+                if year_of_commissioning and len(year_of_commissioning) > 32:
+                    row_errors.append("year of commissioning must be at most 32 characters")
+                if ranking and ranking not in {"A", "B", "C"}:
+                    row_errors.append("ranking must be A, B, or C")
+                for field, text, max_length in (
+                    ("make", manufacturer, 160),
+                    ("model", model, 160),
+                    ("serial number", serial_number, 160),
+                    ("location", location, 160),
+                ):
+                    if text and len(text) > max_length:
+                        row_errors.append(f"{field} must be at most {max_length} characters")
+                if criticality not in {"low", "medium", "high", "critical"}:
+                    row_errors.append("criticality must be low, medium, high, or critical")
+
+                if row_errors:
+                    errors.append(f"Worksheet '{sheet.title}' row {row_number}: {', '.join(row_errors)}.")
+                    continue
+
+                imported_numbers.add(machine_number)
+                machines.append(
+                    Machine(
+                        machine_number=machine_number,
+                        name=name,
+                        sr_no=sr_no,
+                        year_of_commissioning=year_of_commissioning,
+                        plant_id=plant.id,
+                        department_id=department_id,
+                        manufacturer=manufacturer,
+                        model=model,
+                        serial_number=serial_number,
+                        location=location,
+                        ranking=ranking,
+                        criticality=criticality,
+                    )
+                )
+
+        if not machines and not errors:
+            errors.append("The worksheet contains no machine rows.")
+
+        if machines:
+            existing_numbers = {
+                number.upper()
+                for number in db.scalars(
+                    select(Machine.machine_number).where(
+                        func.upper(Machine.machine_number).in_([machine.machine_number for machine in machines])
+                    )
+                ).all()
+            }
+            for machine in machines:
+                if machine.machine_number in existing_numbers:
+                    errors.append(f"Machine number {machine.machine_number} is already registered.")
+
+        if errors:
+            displayed_errors = errors[:50]
+            remaining = len(errors) - len(displayed_errors)
+            detail = " ".join(displayed_errors)
+            if remaining:
+                detail += f" And {remaining} more row error(s)."
+            raise HTTPException(422, detail)
+
+        db.add_all(machines)
+        try:
+            db.flush()
+            for machine in machines:
+                audit(db, actor_id, "machine.created", "machine", machine.id)
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(409, "A machine number is already registered; no machines were imported.") from exc
+        return len(machines)
+    finally:
+        workbook.close()
 
 
 def breakdown_dict(ticket: Breakdown, db: Session) -> dict:
@@ -605,8 +932,13 @@ def create_machine(
         if department is None or department.plant_id != body.plant_id:
             raise HTTPException(422, "Department does not exist for the selected plant.")
     values = body.model_dump()
-    values["machine_number"] = body.machine_number.strip().upper()
+    values["machine_number"] = re.sub(r"\s+", " ", body.machine_number).strip().upper()
     values["name"] = body.name.strip()
+    for field in ("year_of_commissioning", "manufacturer", "model", "serial_number", "location"):
+        if values[field] is not None:
+            values[field] = values[field].strip() or None
+    if values["ranking"] is not None:
+        values["ranking"] = values["ranking"].upper()
     machine = Machine(**values)
     db.add(machine)
     try:
@@ -617,6 +949,52 @@ def create_machine(
         db.rollback()
         raise HTTPException(409, "Machine number is already registered.") from exc
     return machine_dict(machine, db)
+
+
+@app.get("/api/machines/import-template.xlsx")
+def machine_import_template(_: User = Depends(require_roles("administrator"))):
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = "Machines"
+    worksheet.append(
+        [
+            "SR. NO.",
+            "MACHINE NAME",
+            "YEAR OF COMM.",
+            "MACHINE NO.",
+            "MAKE",
+            "LOCATION",
+            "RANKING",
+            "PLANT CODE",
+        ]
+    )
+    worksheet.freeze_panes = "A2"
+    worksheet.auto_filter.ref = "A1:H1"
+    for column, width in zip("ABCDEFGH", (12, 30, 20, 20, 26, 28, 12, 16)):
+        worksheet.column_dimensions[column].width = width
+    output = io.BytesIO()
+    workbook.save(output)
+    workbook.close()
+    return Response(
+        output.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="machine-import-template.xlsx"'},
+    )
+
+
+@app.post("/api/machines/import", dependencies=[Depends(require_csrf)])
+def import_machines(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("administrator")),
+):
+    if not file.filename or not file.filename.casefold().endswith(".xlsx"):
+        raise HTTPException(415, "Upload an .xlsx Excel workbook.")
+    contents = file.file.read(MACHINE_IMPORT_MAX_BYTES + 1)
+    if len(contents) > MACHINE_IMPORT_MAX_BYTES:
+        raise HTTPException(413, "The workbook must be 5 MB or smaller.")
+    created = import_machine_rows(contents, db, user.id)
+    return {"created": created}
 
 
 @app.patch("/api/machines/{machine_id}/deactivate", dependencies=[Depends(require_csrf)])
