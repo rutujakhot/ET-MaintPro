@@ -6,7 +6,7 @@ const pageNames = {
   history: 'Machine History', reports: 'Reports and Analytics', spares: 'Spare Parts',
   notifications: 'Notifications', users: 'User Management'
 };
-const state = { user: null, plants: [], departments: [], machines: [], phenomena: [], spares: [], ticketToken: null };
+const state = { user: null, plants: [], departments: [], machines: [], phenomena: [], spares: [], users: [], ticketToken: null };
 let toastTimer;
 let pendingSubmissionKey = null;
 
@@ -317,16 +317,47 @@ async function loadSpares() {
 async function loadNotifications() {
   const rows = await api('/api/notifications');
   $('#notification-table').innerHTML = rows.length ? rows.map((item) =>
-    `<tr><td class="cell-primary">${esc(item.ticket_number)}</td><td>${esc(item.channel)}</td><td>${statusBadge(item.status)}</td><td>${esc(item.attempted_at || '—')}</td><td>${esc(item.error || (item.delivered_at ? `Delivered ${item.delivered_at}` : '—'))}</td><td>${item.channel === 'email' && ['failed', 'not_configured'].includes(item.status) && ['administrator', 'manager'].includes(state.user.role) ? `<button class="row-action" data-action="retry-notification" data-id="${item.id}">Retry email</button>` : ''}</td></tr>`
-  ).join('') : emptyRow(6, 'No notification attempts have been recorded.');
+    `<tr><td class="cell-primary">${esc(item.ticket_number)}</td><td>${esc(item.recipient)}<span class="cell-secondary">${esc(item.recipient_role.replaceAll('_', ' '))}</span></td><td>${esc(item.channel)}</td><td>${statusBadge(item.status)}</td><td>${esc(item.attempted_at || '—')}</td><td>${esc(item.error || (item.delivered_at ? `Delivered ${item.delivered_at}` : '—'))}</td><td>${item.channel === 'email' && ['failed', 'not_configured'].includes(item.status) && ['administrator', 'manager'].includes(state.user.role) ? `<button class="row-action" data-action="retry-notification" data-id="${esc(item.id)}">Retry email</button>` : ''}</td></tr>`
+  ).join('') : emptyRow(7, 'No notification attempts have been recorded.');
 }
 
 async function loadUsers() {
-  const rows = await api('/api/users');
+  state.users = await api('/api/users');
   const plants = new Map(state.plants.map((plant) => [plant.id, plant.code]));
-  $('#user-table').innerHTML = rows.map((item) =>
-    `<tr><td class="cell-primary">${esc(item.name)}</td><td>${esc(item.username)}</td><td>${esc(item.role.replaceAll('_', ' '))}</td><td>${esc(plants.get(item.plant_id) || 'All plants')}</td></tr>`
-  ).join('') || emptyRow(4, 'No active users found.');
+  $('#user-table').innerHTML = state.users.map((item) =>
+    `<tr><td class="cell-primary">${esc(item.name)}</td><td>${esc(item.username)}</td><td>${esc(item.role.replaceAll('_', ' '))}</td><td>${esc(plants.get(item.plant_id) || 'All plants')}</td><td>${state.user.role === 'administrator' ? `<button class="row-action" data-action="edit-user" data-id="${esc(item.id)}">Edit</button>` : ''}</td></tr>`
+  ).join('') || emptyRow(5, 'No active users found.');
+}
+
+function openUserDialog(userId = null) {
+  const form = $('#user-form');
+  const item = userId ? state.users.find((candidate) => candidate.id === userId) : null;
+  if (userId && !item) {
+    notify('That user is no longer available. Refresh the user list and try again.', true);
+    return;
+  }
+  form.reset();
+  form.elements.user_id.value = item?.id || '';
+  $('#user-dialog-title').textContent = item ? 'Edit user' : 'Create user';
+  const password = form.elements.password;
+  password.required = !item;
+  $('#user-password-label').textContent = item ? 'New password (optional)' : 'Initial password';
+  $('#user-password-help').textContent = item
+    ? 'Leave blank to keep the current password. If set, use at least 12 characters.'
+    : 'At least 12 characters. Share credentials securely and ask the user to change it.';
+  form.querySelector('button[type="submit"]').textContent = item ? 'Save changes' : 'Create user';
+  form.elements.display_name.value = item?.name || '';
+  form.elements.username.value = item?.username || '';
+  form.elements.role.value = item?.role || 'operator';
+  form.elements.email.value = item?.email || '';
+  form.elements.notification_enabled.checked = item ? item.notification_enabled : true;
+  $('#user-plant').value = item?.plant_id ? String(item.plant_id) : '';
+  const departments = state.departments.filter((department) =>
+    !$('#user-plant').value || String(department.plant_id) === $('#user-plant').value
+  );
+  fillSelect($('#user-department'), departments, 'All departments');
+  $('#user-department').value = item?.department_id ? String(item.department_id) : '';
+  openDialog('user-dialog');
 }
 
 function openDialog(id) {
@@ -496,11 +527,15 @@ $('#quick-report').addEventListener('click', openBreakdownDialog);
 $('#new-breakdown').addEventListener('click', openBreakdownDialog);
 $('#new-machine').addEventListener('click', () => openDialog('machine-dialog'));
 $('#upload-machines').addEventListener('click', () => $('#machine-import-file').click());
-$('#new-user').addEventListener('click', () => openDialog('user-dialog'));
+$('#new-user').addEventListener('click', () => openUserDialog());
 $('#new-spare').addEventListener('click', () => openDialog('spare-dialog'));
 $('#breakdown-table').addEventListener('click', onTableAction);
 $('#machine-table').addEventListener('click', onTableAction);
 $('#notification-table').addEventListener('click', onTableAction);
+$('#user-table').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-action="edit-user"]');
+  if (button && state.user.role === 'administrator') openUserDialog(button.dataset.id);
+});
 $$('.close-dialog').forEach((button) => button.addEventListener('click', () => button.closest('dialog').close()));
 $('#history-machine').addEventListener('change', () => loadHistory().catch(displayError));
 $('#machine-plant').addEventListener('change', (event) => {
@@ -618,14 +653,23 @@ $('#user-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const values = Object.fromEntries(new FormData(form).entries());
+  const userId = values.user_id;
+  const body = {
+    ...values,
+    password: values.password || null,
+    email: values.email || null,
+    plant_id: values.plant_id ? Number(values.plant_id) : null,
+    department_id: values.department_id ? Number(values.department_id) : null,
+    notification_enabled: form.elements.notification_enabled.checked
+  };
+  delete body.user_id;
   try {
-    await api('/api/users', { method: 'POST', body: {
-      ...values, email: values.email || null,
-      plant_id: values.plant_id ? Number(values.plant_id) : null,
-      department_id: values.department_id ? Number(values.department_id) : null
-    } });
+    await api(userId ? `/api/users/${encodeURIComponent(userId)}` : '/api/users', {
+      method: userId ? 'PUT' : 'POST',
+      body
+    });
     form.closest('dialog').close();
-    notify('User created. Share credentials securely.');
+    notify(userId ? 'User details updated.' : 'User created. Share credentials securely.');
     await loadUsers();
   } catch (error) { displayError(error); }
 });

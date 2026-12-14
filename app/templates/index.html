@@ -7,7 +7,7 @@
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>ET MaintPro</title>
   <link rel="stylesheet" href="/static/app.css?v=0.1.1">
-  <script defer src="/static/app.js?v=0.1.2"></script>
+  <script defer src="/static/app.js?v=0.1.3"></script>
 </head>
 <body>
   <div id="login-view" class="login-view hidden">
@@ -105,13 +105,13 @@
       </section>
 
       <section id="page-notifications" class="page">
-        <div class="page-heading"><div><p class="eyebrow">ALERT DELIVERY LOG</p><h1>Notifications</h1><p class="muted">In-app alerts are persisted. Email status reflects SMTP delivery, failure or missing configuration.</p></div></div>
-        <div class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Ticket</th><th>Channel</th><th>Status</th><th>Attempted</th><th>Details</th><th></th></tr></thead><tbody id="notification-table"></tbody></table></div></div>
+        <div class="page-heading"><div><p class="eyebrow">ALERT DELIVERY LOG</p><h1>Notifications</h1><p class="muted">Admins can see each alert recipient. In-app status means the alert was saved; email is marked delivered only when the SMTP server accepts it.</p></div></div>
+        <div class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Ticket</th><th>Recipient</th><th>Channel</th><th>Status</th><th>Attempted</th><th>Details</th><th></th></tr></thead><tbody id="notification-table"></tbody></table></div></div>
       </section>
 
       <section id="page-users" class="page">
         <div class="page-heading"><div><p class="eyebrow">ACCESS CONTROL</p><h1>User management</h1><p class="muted">Permissions are checked by the server on every protected operation.</p></div><button class="button primary admin-only" id="new-user">＋ Add user</button></div>
-        <div class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Plant</th></tr></thead><tbody id="user-table"></tbody></table></div></div>
+        <div class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Plant</th><th></th></tr></thead><tbody id="user-table"></tbody></table></div></div>
       </section>
     </main>
   </div>
@@ -160,11 +160,13 @@
 
   <dialog id="user-dialog">
     <form id="user-form" class="dialog-form">
-      <div class="dialog-heading"><div><p class="eyebrow">ACCESS CONTROL</p><h2>Create user</h2></div><button type="button" class="icon-button close-dialog" aria-label="Close">×</button></div>
+      <div class="dialog-heading"><div><p class="eyebrow">ACCESS CONTROL</p><h2 id="user-dialog-title">Create user</h2></div><button type="button" class="icon-button close-dialog" aria-label="Close">×</button></div>
+      <input type="hidden" name="user_id">
       <div class="form-row"><label>Display name<input name="display_name" required></label><label>Username<input name="username" required minlength="3"></label></div>
-      <label>Initial password<input name="password" type="password" required minlength="12" autocomplete="new-password"><small>At least 12 characters. Share credentials securely and ask the user to change it.</small></label>
+      <label><span id="user-password-label">Initial password</span><input name="password" type="password" required minlength="12" autocomplete="new-password"><small id="user-password-help">At least 12 characters. Share credentials securely and ask the user to change it.</small></label>
       <div class="form-row"><label>Role<select name="role"><option value="operator">Operator</option><option value="technician">Maintenance Technician</option><option value="manager">Maintenance Manager</option><option value="administrator">Administrator</option></select></label><label>Email (optional)<input name="email" type="email"></label></div>
       <div class="form-row"><label>Plant<select name="plant_id" id="user-plant"><option value="">All plants</option></select></label><label>Department<select name="department_id" id="user-department"><option value="">All departments</option></select></label></div>
+      <label class="check-label"><input name="notification_enabled" type="checkbox" checked> Receive machine failure alerts</label>
       <div class="dialog-actions"><button type="button" class="button secondary close-dialog">Cancel</button><button class="button primary" type="submit">Create user</button></div>
     </form>
   </dialog>

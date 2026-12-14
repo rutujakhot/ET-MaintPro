@@ -153,9 +153,20 @@ def test_qr_reporting_is_authenticated_and_idempotent(client):
         headers={"Idempotency-Key": "submission-key-0003"},
     ).status_code == 403
 
+    technician_csrf = login(client, "tech", "test-password-tech-1")
+    technician_logs = client.get("/api/notifications", headers=technician_csrf).json()
+    assert any(item["ticket_number"] == first_data["ticket_number"] for item in technician_logs)
+    assert all(item["recipient"] == "Test Technician" for item in technician_logs)
+
     admin_csrf = login(client, "admin", "test-password-admin-1")
     logs = client.get("/api/notifications", headers=admin_csrf).json()
-    assert any(item["ticket_number"] == first_data["ticket_number"] and item["channel"] == "in_app" for item in logs)
+    assert any(
+        item["ticket_number"] == first_data["ticket_number"]
+        and item["channel"] == "in_app"
+        and item["recipient"] == "Test Technician"
+        and item["recipient_role"] == "technician"
+        for item in logs
+    )
     assert any(item["status"] == "not_configured" for item in logs if item["channel"] == "email")
     email_log = next(item for item in logs if item["channel"] == "email")
     retry = client.post(f"/api/notifications/{email_log['id']}/retry", headers=admin_csrf)
@@ -166,6 +177,46 @@ def test_qr_reporting_is_authenticated_and_idempotent(client):
         [item for item in logs if item["channel"] == "email"]
     )
     assert client.get(f"/api/machines/{client.test_machine_id}/qr.svg").headers["content-type"].startswith("image/svg+xml")
+
+
+def test_admin_can_edit_user_and_non_admin_cannot(client):
+    admin_csrf = login(client, "admin", "test-password-admin-1")
+    technician = next(user for user in client.get("/api/users", headers=admin_csrf).json() if user["username"] == "tech")
+    updated = client.put(
+        f"/api/users/{technician['id']}",
+        json={
+            "username": "tech-updated",
+            "display_name": "Updated Technician",
+            "password": None,
+            "role": "technician",
+            "email": "tech@example.test",
+            "plant_id": None,
+            "department_id": None,
+            "notification_enabled": False,
+        },
+        headers=admin_csrf,
+    )
+    assert updated.status_code == 200, updated.text
+    edited = next(user for user in client.get("/api/users", headers=admin_csrf).json() if user["id"] == technician["id"])
+    assert edited["name"] == "Updated Technician"
+    assert edited["email"] == "tech@example.test"
+    assert edited["notification_enabled"] is False
+
+    technician_csrf = login(client, "tech-updated", "test-password-tech-1")
+    forbidden = client.put(
+        f"/api/users/{technician['id']}",
+        json={
+            "username": "tech-updated",
+            "display_name": "Updated Technician",
+            "role": "technician",
+            "email": "tech@example.test",
+            "plant_id": None,
+            "department_id": None,
+            "notification_enabled": True,
+        },
+        headers=technician_csrf,
+    )
+    assert forbidden.status_code == 403
 
 
 def test_attendance_closure_midnight_classification_and_stock_are_consistent(client):

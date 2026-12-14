@@ -149,6 +149,17 @@ class UserBody(BaseModel):
     department_id: int | None = None
 
 
+class UserUpdateBody(BaseModel):
+    username: str = Field(min_length=3, max_length=80)
+    display_name: str = Field(min_length=1, max_length=160)
+    password: str | None = Field(default=None, min_length=12, max_length=256)
+    role: str
+    email: str | None = Field(default=None, max_length=254)
+    plant_id: int | None = None
+    department_id: int | None = None
+    notification_enabled: bool
+
+
 class BreakdownBody(BaseModel):
     machine_qr_token: str = Field(min_length=20, max_length=64)
     phenomenon_id: int
@@ -1078,6 +1089,11 @@ def list_users(db: Session = Depends(get_db), user: User = Depends(require_roles
             "role": item.role,
             "plant_id": item.plant_id,
             "department_id": item.department_id,
+            **(
+                {"email": item.email, "notification_enabled": item.notification_enabled}
+                if user.role == "administrator"
+                else {}
+            ),
         }
         for item in db.scalars(query).all()
     ]
@@ -1119,6 +1135,46 @@ def create_user(
         db.rollback()
         raise HTTPException(409, "Username is already in use.") from exc
     return {"id": new_user.id, "username": new_user.username, "name": new_user.display_name, "role": new_user.role}
+
+
+@app.put("/api/users/{user_id}", dependencies=[Depends(require_csrf)])
+def update_user(
+    user_id: str,
+    body: UserUpdateBody,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("administrator")),
+):
+    existing_user = db.get(User, user_id)
+    if existing_user is None or not existing_user.is_active:
+        raise HTTPException(404, "Active user not found.")
+    if body.role not in ROLES:
+        raise HTTPException(422, "Choose a supported role.")
+    if not body.username.strip() or not body.display_name.strip():
+        raise HTTPException(422, "Username and display name cannot be blank.")
+    if body.plant_id and db.get(Plant, body.plant_id) is None:
+        raise HTTPException(422, "Plant does not exist.")
+    plant_id = body.plant_id
+    if body.department_id:
+        department = db.get(Department, body.department_id)
+        if department is None or (plant_id and department.plant_id != plant_id):
+            raise HTTPException(422, "Department does not exist for the selected plant.")
+        plant_id = department.plant_id
+    existing_user.username = body.username.strip().lower()
+    existing_user.display_name = body.display_name.strip()
+    existing_user.role = body.role
+    existing_user.email = body.email
+    existing_user.plant_id = plant_id
+    existing_user.department_id = body.department_id
+    existing_user.notification_enabled = body.notification_enabled
+    if body.password:
+        existing_user.password_hash = hash_password(body.password)
+    try:
+        audit(db, user.id, "user.updated", "user", existing_user.id, f"role={body.role}")
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Username is already in use.") from exc
+    return {"id": existing_user.id, "username": existing_user.username, "name": existing_user.display_name, "role": existing_user.role}
 
 
 @app.get("/api/breakdowns")
@@ -1548,16 +1604,16 @@ def list_notifications(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    rows = db.scalars(
-        select(Notification)
-        .where(Notification.recipient_id == user.id)
-        .order_by(Notification.attempted_at.desc())
-        .limit(200)
-    ).all()
+    query = select(Notification)
+    if user.role != "administrator":
+        query = query.where(Notification.recipient_id == user.id)
+    rows = db.scalars(query.order_by(Notification.attempted_at.desc()).limit(200)).all()
     return [
         {
             "id": item.id,
             "ticket_number": item.breakdown.ticket_number,
+            "recipient": item.recipient.display_name,
+            "recipient_role": item.recipient.role,
             "channel": item.channel,
             "status": item.status,
             "attempted_at": local_time(item.attempted_at),

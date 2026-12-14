@@ -13,7 +13,8 @@ Self-hostable computerised maintenance management system. The first delivery imp
 - Breakdown reporting with server-generated UTC event time, ticket number, priority, editable phenomenon catalogue, duplicate-submit idempotency key, open-ticket warning and role-gated duplicate confirmation.
 - Breakdown workflow: Open → Acknowledged → In Progress → Restored → Closed; separate attendance events, assignee, handover and final closure timestamps.
 - Required failure details and authoritative Small / Unplanned classification on restoration.
-- In-app alert log and optional SMTP email adapter. Delivery status only says `delivered` after SMTP accepts the message; missing configuration and errors are recorded, not represented as sent.
+- In-app alert log and optional SMTP email adapter. Admins can check Notifications to see each alert recipient and channel; delivery status only says `delivered` after SMTP accepts the message. In-app `delivered` means persisted, not read. Missing email configuration and errors are recorded, not represented as sent.
+- Administrator user editing for names, usernames, role, email, plant/department assignment, notification opt-in, and optional password changes.
 - Transactional spare consumption with stock validation, a stock ledger, and a one-time deduction in the restoration transaction.
 - Machine history and downtime CSV report apply the official Unplanned Breakdown filter. Dashboard metrics use database records; MTBF explicitly reports insufficient exposure data.
 - Audit events for key user, machine and breakdown actions.
@@ -23,7 +24,7 @@ Self-hostable computerised maintenance management system. The first delivery imp
 This repository was empty when implementation began. This delivery covers the core of Phase 1 and initial history/downtime reporting only; it is not the complete CMMS in the brief.
 
 - Other report and planning reference workbooks were not supplied, so their layouts are not claimed to match.
-- Machine master editing, bulk printable QR labels, shift capture, photo/video/document uploads, plant/department administration screens, permission editor, audit-log viewer, user deactivation/password reset and richer assignment UI remain to be built.
+- Machine master editing, bulk printable QR labels, shift capture, photo/video/document uploads, plant/department administration screens, permission editor, audit-log viewer, user deactivation and richer assignment UI remain to be built.
 - Notification channels currently include persisted in-app entries and optional SMTP email. SMS and push providers are not configured or implemented. A notification recipient is an active, opted-in manager, technician or administrator in the matching plant/department.
 - Phase 2 is partial: downtime and machine history are present; operating-hour capture, valid MTBF, monthly/quarterly/yearly exports, PDF/XLSX, advanced charts and configurable reporting rules remain.
 - Phase 3 PM, Phase 4 predictive maintenance, offline synchronization, attachment storage, full backup/restore tooling, rate limiting, and extensive acceptance/performance testing remain incomplete.
@@ -39,17 +40,17 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 $env:APP_ENV = "development"
 $env:DATABASE_URL = "sqlite:///./data/et_maintpro.db"
-$env:PUBLIC_BASE_URL = "http://localhost:8000"
+$env:PUBLIC_BASE_URL = "http://192.168.1.20:8000" # Replace with this computer's LAN IPv4 address
 python -m app.cli bootstrap
 ```
 
 The bootstrap command seeds plant codes and symptom choices, then securely prompts for the initial administrator password. It never writes a default password. In development the application creates the SQLite schema automatically. Start the server:
 
 ```powershell
-uvicorn app.main:app --reload
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-Open `http://localhost:8000`. OpenAPI documentation is available at `/docs`.
+Open `http://localhost:8000` on the server computer. For phone QR scanning, use the computer's LAN IPv4 address in `PUBLIC_BASE_URL`, keep the phone on the same network, allow inbound TCP port 8000 through the computer's firewall, and download/print a fresh QR code after changing the URL. OpenAPI documentation is available at `/docs`.
 
 ## PostgreSQL deployment with Docker Compose
 
